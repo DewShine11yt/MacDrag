@@ -1,0 +1,1 @@
+"""MacDrag Qt user interface."""
