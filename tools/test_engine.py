@@ -225,5 +225,51 @@ e.on_report([], 0)
 ok &= check("single-packet lift -> released", e.state == "idle" and not e._button_down,
             "%s down=%s" % (e.state, e._button_down))
 
+# ---- 12. drag-lock resume must not snap back to the original start
+e = fresh()
+s["drag_lock"] = True
+report(e, [(1000, 1000), (1100, 1000), (1200, 1000)])
+report(e, [(1500, 1000), (1600, 1000), (1700, 1000)])
+report(e, [(1600, 1000), (1700, 1000), (1800, 1000)])
+locked_x = e._pos[0]
+report(e, [], 0)
+ok &= check("lock resume: locked far from start", e.state == "locked" and locked_x > CURSOR[0] + 50,
+            "%s x=%s" % (e.state, locked_x))
+report(e, [(1000, 1000), (1100, 1000), (1200, 1000)])
+report(e, [(1050, 1000), (1150, 1000), (1250, 1000)])
+report(e, [(1060, 1000), (1160, 1000), (1260, 1000)])
+moves = [c for c in CALLS if c[0] == "move"]
+ok &= check("lock resume: cursor stays near locked spot",
+            bool(moves) and moves[-1][1] > locked_x - 50, str(moves[-1:]))
+report(e, [], 0)
+report(e, [(1000, 1000), (1100, 1000), (1200, 1000)])
+report(e, [], 0)
+s["drag_lock"] = False
+
+# ---- 13. disabling mid-arm clears stale state
+e = fresh()
+report(e, [(1000, 1000), (1100, 1000), (1200, 1000)])
+s["enabled"] = False
+report(e, [(1000, 1000), (1100, 1000), (1200, 1000)])
+ok &= check("disable while armed -> idle", e.state == "idle", e.state)
+s["enabled"] = True
+
+# ---- 14. padding slot must not overwrite a pressed contact with same id
+b4 = Backend.__new__(Backend)
+b4.engine = StubEngine()
+b4._frame = b4._frame_source = b4._done_scan = None
+b4._last_count = -1
+b4.log = Log()
+b4._accumulate([(0, 100, 100, True), (0, 0, 0, False), (1, 200, 100, True)], 2, 7)
+ok &= check("padding slot does not erase pressed contact",
+            b4.engine.calls[-1] == ([(100, 100), (200, 100)], 2), str(b4.engine.calls))
+
+# ---- 15. settings validation
+ok &= check("settings: fingers=true rejected", cfg._clean("fingers", True) == cfg.DEFAULTS["fingers"])
+ok &= check("settings: speed=0 clamped", cfg._clean("speed", 0) > 0)
+ok &= check("settings: speed=NaN rejected", cfg._clean("speed", float("nan")) == cfg.DEFAULTS["speed"])
+ok &= check("settings: int accepted for float", cfg._clean("speed", 2) == 2.0)
+ok &= check("settings: bad enum rejected", cfg._clean("theme", "purple") == cfg.DEFAULTS["theme"])
+
 print("\nRESULT:", "ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

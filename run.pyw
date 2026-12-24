@@ -23,7 +23,6 @@ def main():
         # Qt must exist before any QWidget is touched, and before the backend
         # thread starts, so the thread never races the UI toolkit start-up.
         from PySide6.QtWidgets import QApplication
-        from PySide6.QtCore import QTimer
         from qtui import theme as T
         from engine import Engine
         from app import Backend
@@ -58,12 +57,8 @@ def main():
         backend.wait_ready(3.0)
 
         window = ui.MainWindow(data, engine, backend, log, ICON)
-
-        # Gesture timeouts must not depend on the UI thread being free.
-        tick = QTimer()
-        tick.setInterval(30)
-        tick.timeout.connect(engine.tick)
-        tick.start()
+        # Gesture timeouts run on the backend thread's timer (app.py),
+        # not a QTimer: they must not depend on the UI thread being free.
 
         if not background:
             window.show_window()
@@ -93,8 +88,14 @@ def main():
             log.write(log.t("无边框窗口未完全生效，系统标题栏仍然显示"), "warn")
 
         log.write(log.t("MacDrag 启动完成"))
-        app.exec()
-        tick.stop()
+        try:
+            app.exec()
+        finally:
+            # Never leave the synthetic button pressed on an error path.
+            try:
+                engine.force_release()
+            finally:
+                backend.stop()
         log.write(log.t("MacDrag 退出"))
     except Exception:
         log.write("启动失败:\n" + traceback.format_exc(), "error")

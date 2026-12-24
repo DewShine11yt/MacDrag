@@ -296,7 +296,10 @@ class Touchpad(object):
             if len(axes) != 2:
                 continue
             cid = self._get(buf, length, DIGITIZER, link, USAGE_CONTACT_ID)
-            down = True
+            # Unknown tip state must not default to pressed: padding slots
+            # would all look like fingers. When the tip switch cannot be
+            # located, trust the declared contact count instead (below).
+            down = None
             if (report[0], link) in self._tip_links:
                 usages = (c_ushort * 32)()
                 size = c_ulong(len(usages))
@@ -309,7 +312,14 @@ class Touchpad(object):
         if count is None:
             if not contacts:
                 return None
-            count = len(contacts)
+            count = sum(1 for c in contacts if c[3]) or len(contacts)
+        if any(c[3] is None for c in contacts):
+            # No readable tip switch: only the first `count` slots are
+            # real fingers, the rest are padding.
+            fixed = []
+            for i, (cid, x, y, down) in enumerate(contacts):
+                fixed.append((cid, x, y, i < count if down is None else down))
+            contacts = fixed
         return contacts, count, scan
 
     def info(self):
