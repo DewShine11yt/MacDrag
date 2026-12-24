@@ -1,5 +1,6 @@
 """Settings persistence (JSON in %APPDATA%\\MacDrag)."""
 import json
+import math
 import os
 import sys
 
@@ -40,22 +41,62 @@ DEFAULTS = {
 
 
 def ensure_dir():
-    if not os.path.isdir(APP_DIR):
-        os.makedirs(APP_DIR)
+    os.makedirs(APP_DIR, exist_ok=True)
+
+
+_RANGES = {
+    "fingers": (2, 5),
+    "speed": (0.1, 10.0),
+    "speed_y": (0.1, 10.0),
+    "smoothing": (0.01, 1.0),
+    "threshold": (0, 200),
+    "report_timeout": (0.05, 5.0),
+    "backdrop_strength": (0.0, 1.0),
+}
+_ENUMS = {
+    "tap_action": ("none", "middle", "right", "left"),
+    "theme": ("dark", "light", "system"),
+}
+
+
+def _clean(key, value):
+    default = DEFAULTS[key]
+    if isinstance(default, bool):
+        return value if isinstance(value, bool) else default
+    if isinstance(default, (int, float)):
+        # bool is an int subclass: fingers=true must not become 1.
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return default
+        if not math.isfinite(value):
+            return default
+        lo, hi = _RANGES.get(key, (None, None))
+        if lo is not None:
+            value = min(hi, max(lo, value))
+        return int(value) if isinstance(default, int) else float(value)
+    if isinstance(default, str):
+        if not isinstance(value, str):
+            return default
+        allowed = _ENUMS.get(key)
+        if allowed is not None and value not in allowed:
+            return default
+        return value
+    return value if isinstance(value, type(default)) else default
+
+
+def _reject_constant(name):
+    raise ValueError("non-standard JSON constant: %s" % name)
 
 
 def load():
     ensure_dir()
     data = dict(DEFAULTS)
     try:
-        with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
-            stored = json.load(f)
+        with open(SETTINGS_PATH, "r", encoding="utf-8-sig") as f:
+            stored = json.load(f, parse_constant=_reject_constant)
         if isinstance(stored, dict):
             for k in DEFAULTS:
-                if k in stored and isinstance(stored[k], type(DEFAULTS[k])):
-                    data[k] = stored[k]
-                elif k in stored and DEFAULTS[k] is None:
-                    data[k] = stored[k]
+                if k in stored:
+                    data[k] = _clean(k, stored[k])
     except Exception:
         pass
     return data
@@ -66,7 +107,7 @@ def save(data):
     tmp = SETTINGS_PATH + ".tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
+            json.dump(data, f, indent=2, ensure_ascii=False, allow_nan=False)
         os.replace(tmp, SETTINGS_PATH)
     except Exception:
         pass

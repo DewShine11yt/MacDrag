@@ -2108,10 +2108,15 @@ class MainWindow(QWidget):
             return
         self._quitting = True
         self._timer.stop()
-        self._remember_size()
-        cfg.save(self.s)
+        # Release first: saving settings must never block letting go of
+        # the synthetic mouse button.
         try:
             self.engine.force_release()
+        except Exception:
+            pass
+        try:
+            self._remember_size()
+            cfg.save(self.s)
         finally:
             # The helper owns a native window of its own; it is not a child, so
             # nothing else is going to tear it down and it would outlive the

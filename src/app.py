@@ -31,6 +31,7 @@ class Backend(threading.Thread):
         self.hwnd = None
         self.tray = None
         self.devices = {}
+        self._failed_devices = {}
         self.raw_reports = collections.deque(maxlen=8)
         self.raw_count = 0
         self.report_len = 0
@@ -123,18 +124,26 @@ class Backend(threading.Thread):
             return None  # DefWindowProc cleans up foreground raw input.
         if msg == wa.WM_TIMER:
             # Safety net for touchpads that stop sending packets mid-frame.
+            # Gesture timeouts run here, on the backend thread, so a busy
+            # or hung UI cannot delay releasing the synthetic button.
             self.flush_stale()
+            self.engine.tick()
             return 0
         if msg == WM_SHOW:
             self.on_command("show")
             return 0
         if msg == WM_QUIT:
-            if self._flush_timer:
-                wa.user32.KillTimer(hwnd, self._flush_timer)
-                self._flush_timer = 0
-            if self.tray:
-                self.tray.remove()
-            wa.user32.PostQuitMessage(0)
+            try:
+                self.engine.force_release()
+            finally:
+                if self._flush_timer:
+                    wa.user32.KillTimer(hwnd, self._flush_timer)
+                    self._flush_timer = 0
+                try:
+                    if self.tray:
+                        self.tray.remove()
+                finally:
+                    wa.user32.PostQuitMessage(0)
             return 0
         if msg == wa.WM_TRAY:
             if lparam == wa.WM_RBUTTONUP:
@@ -205,6 +214,10 @@ class Backend(threading.Thread):
             return
         _, target, pending, _ = self._frame
         for cid, x, y, down in slots:
+            # Padding slots often reuse contact id 0; a lifted padding
+            # slot must not overwrite a real pressed contact with same id.
+            if cid in pending and pending[cid][2] and not down:
+                continue
             pending[cid] = (x, y, down)
         if len(pending) >= target:
             frame = self._frame
@@ -246,6 +259,9 @@ class Backend(threading.Thread):
         key = int(hdevice or 0)
         if key in self.devices:
             return self.devices[key]
+        failed = self._failed_devices.get(key)
+        if failed is not None and time.monotonic() - failed[1] < 2.0:
+            return failed[0]
         path = wa.device_name(hdevice)
         if (self.preloaded is not None and self.preloaded.ok and path
                 and path.lower() == (self.device_path or "").lower()):
@@ -263,7 +279,17 @@ class Backend(threading.Thread):
         else:
             self.log.write(self.log.t("触控板解析失败: {0} ({1})", pad.error, path), "error")
         self.device_info = pad.info()
-        self.devices[key] = pad
+        if pad.ok:
+            self.devices[key] = pad
+        else:
+            # Do not cache failures permanently: a pad that was not ready
+            # during sleep/wake or reconnect must be retried on later
+            # reports. Throttle retries to avoid log spam / hot-path IO.
+            self._failed_devices[key] = (pad, time.monotonic())
+            try:
+                pad.close()
+            except Exception:
+                pass
         return pad
 
     # ------------------------------------------------------------------ state

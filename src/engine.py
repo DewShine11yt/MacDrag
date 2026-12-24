@@ -66,7 +66,10 @@ class Engine(object):
             self.count = count
             self.last_report = now
             if not s.get("enabled", True) or s.get("paused", False):
-                if self._button_down:
+                # Always reset, not just when the button is down: an ARMED
+                # state left over from before disabling would otherwise
+                # resume with a stale anchor/timestamp on re-enable.
+                if self.state != IDLE or self._button_down:
                     self._release()
                 return
             need = int(s.get("fingers", 3))
@@ -88,8 +91,9 @@ class Engine(object):
                 else:
                     c = self._centroid()
                     if c and self._anchor:
-                        d = math.hypot(c[0] - self._anchor[0], c[1] - self._anchor[1])
-                        self._moved = max(self._moved, d)
+                        # _moved is compared against a px threshold in
+                        # _maybe_tap, so track screen px, not raw pad units.
+                        self._moved = max(self._moved, self._screen_delta(c))
                         if self._screen_delta(c) >= float(s.get("threshold", 4)):
                             self._begin_drag(c)
             elif self.state == DRAGGING:
@@ -116,6 +120,10 @@ class Engine(object):
                 else:
                     c = self._centroid()
                     if c and self._anchor and self._screen_delta(c) >= float(s.get("threshold", 4)):
+                        # Re-base at the locked position; without this the
+                        # cursor snaps back to the original drag start.
+                        if self._pos is not None:
+                            self._cursor_start = (self._pos[0], self._pos[1])
                         self._anchor = c
                         self.state = DRAGGING
 
@@ -205,7 +213,9 @@ class Engine(object):
             if self.contacts and now - self.last_report > timeout:
                 self.contacts = []
                 self.count = 0
-                if self.state != IDLE:
+                # LOCKED is meant to hold the button after fingers lift;
+                # a lost lift packet must not kill it after 0.28s.
+                if self.state in (ARMED, DRAGGING, LOCK_ARM):
                     self._release()
             if (not self.s.get("enabled", True) or self.s.get("paused", False)) and self.state != IDLE:
                 self.contacts = []
